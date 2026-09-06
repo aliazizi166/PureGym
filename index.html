@@ -1120,10 +1120,14 @@ function openPhotoPicker(rowId, existingPhoto){
 }
 
 function triggerFilePick(rowId){
+  // no `capture` attribute here on purpose: setting capture="environment"
+  // forces mobile browsers straight into the camera app and skips their
+  // native "Camera / Photo Library / Choose File" chooser. Leaving accept
+  // as the only restriction lets that native chooser show, so picking an
+  // existing photo from the device works the same as taking a new one.
   const input = document.createElement('input');
   input.type = 'file';
   input.accept = 'image/*';
-  input.capture = 'environment';
   input.onchange = e=>{
     const file = e.target.files[0];
     if (file) handlePhotoFile(rowId, file);
