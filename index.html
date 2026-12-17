@@ -1,4 +1,5 @@
-<title>PureGym Session Tracker</title>
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>PureGym Session Tracker</title>
 <style>
   @import url('https://fonts.googleapis.com/css2?family=Manrope:wght@500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap');
 
@@ -266,7 +267,22 @@
     margin:10px 0; display:flex; gap:8px; align-items:center;
   }
   [hidden]{display:none !important;}
-</style>
+
+  body{margin:0;}
+  .backup-actions{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0 2px;}
+  .backup-actions .btn{flex:1;}
+  .log-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;margin-top:12px;}
+  .log-grid label{font-size:11px;color:var(--text-dim);font-weight:700;}
+  .log-grid input{display:block;width:100%;margin-top:4px;padding:10px 6px;font-size:16px;border:1px solid var(--border);border-radius:8px;background:var(--surface-alt);color:var(--text);}
+  .log-tools{display:flex;gap:6px;margin-top:8px;}.log-tools .btn{flex:1;}
+  .history{margin-top:9px;font-size:12px;color:var(--text-dim);}.history summary{cursor:pointer;font-weight:800;}
+  .history-row{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:6px 0;border-bottom:1px solid var(--border);}
+  .timer-panel{position:sticky;bottom:10px;z-index:24;background:var(--surface);border:1px solid var(--border);padding:10px;border-radius:12px;box-shadow:var(--shadow);margin-right:66px;display:flex;align-items:center;gap:8px;}
+  .timer-panel strong{flex:1;font-size:19px;}.library-tools{display:flex;align-items:center;gap:8px;margin:6px 0;}
+  .photo-label{font-size:10px;color:var(--text-dim);padding:0 14px;}
+  .progress-track{height:6px;background:var(--bg-alt);border-radius:8px;overflow:hidden;margin-top:8px;}.progress-track i{display:block;height:100%;background:var(--accent);}
+  .lib-item .mini-btn{flex:0 0 34px;}
+</style></head><body>
 
 <div class="wrap">
   <header class="top">
@@ -276,11 +292,12 @@
         <div class="sub" id="lastSyncLine">Full-body A/B/C &middot; weights, photos &amp; progress</div>
       </div>
       <div style="display:flex; gap:6px;">
-        <button class="icon-btn" id="exportBtn" title="Export backup">&#8595;</button>
-        <button class="icon-btn" id="importBtn" title="Import backup">&#8593;</button>
+        <button class="icon-btn" id="exportBtn" aria-label="Export full backup" title="Export full backup">&#8595;</button>
+        <button class="icon-btn" id="importBtn" aria-label="Restore backup" title="Restore backup">&#8593;</button>
         <input type="file" id="importFile" accept="application/json" hidden>
       </div>
     </div>
+    <div class="backup-actions"><button class="btn secondary small" id="backupFull">↓ Full backup</button><button class="btn secondary small" id="restoreFull">↑ Restore backup</button></div>
     <div class="tabbar" id="tabbar"></div>
   </header>
 
@@ -289,6 +306,7 @@
       Live saving isn't available in this view, so edits won't be kept — showing the default program read-only.
     </div>
     <div id="sessionArea"></div>
+    <div class="timer-panel" id="timerPanel" hidden><strong class="mono" id="timerText">00:00</strong><button class="btn small secondary" id="timerPlus">+15s</button><button class="btn small" id="timerStop">Stop</button></div>
   </main>
 
   <button class="fab" id="fabAdd" title="Add exercise">+</button>
@@ -478,7 +496,31 @@ let photos = {};        // rowId -> {dataUrl,updatedAt}
 let customEx = {};      // key -> {name,group,muscle,sets,rest,rir}
 let activeSession = null;
 let readOnly = false;
-let pendingPhotoRowId = null;
+let pendingPhotoRowId = null, pendingPhotoKey = null;
+let ready = false, busy = false, settings = {}, libraryPhotos = {}, pendingWrites = new Set();
+const COLLECTIONS = ['sessions','logs','photos','customExercises','libraryPhotos','settings'];
+function track(p){ pendingWrites.add(p); p.then(()=>pendingWrites.delete(p),()=>pendingWrites.delete(p)); return p; }
+function own(o,k){return Object.prototype.hasOwnProperty.call(o,k);}
+function validPhoto(p){return p && typeof p.dataUrl==='string' && /^data:image\/(?:jpeg|png|webp|gif|bmp|avif);base64,[A-Za-z0-9+/=]+$/i.test(p.dataUrl);}
+function rowKey(id){for(const session of Object.values(sessions)){const row=(session.exerciseRows||[]).find(r=>r.id===id);if(row)return row.exerciseKey;}return photos[id]?.exerciseKey;}
+function sharedPhoto(key){
+  const saved=libraryPhotos[key];
+  if(saved?.removed)return null;
+  if(validPhoto(saved))return saved;
+  if(saved?.rowId && validPhoto(photos[saved.rowId]))return photos[saved.rowId];
+  let best=null;
+  for(const [id,p] of Object.entries(photos)){if(rowKey(id)===key && validPhoto(p) && (!best || (p.updatedAt||0)>(best.updatedAt||0)))best=p;}
+  return best;
+}
+function displayPhoto(row){const shared=libraryPhotos[row.exerciseKey];if(shared?.removed)return null;return (validPhoto(shared)?shared:null) || (validPhoto(photos[row.id])?photos[row.id]:sharedPhoto(row.exerciseKey));}
+function photoSource(key){return sharedPhoto(key)?.dataUrl || BUILTIN_IMAGES[key] || '';}
+async function indexLegacyPhotos(){
+  const candidates={};
+  for(const [id,p] of Object.entries(photos)){const key=rowKey(id);if(key && validPhoto(p) && (!candidates[key] || (p.updatedAt||0)>candidates[key].updatedAt))candidates[key]={rowId:id,updatedAt:p.updatedAt||0};}
+  for(const [key,p] of Object.entries(candidates)){if(!own(libraryPhotos,key)){await db.doc('libraryPhotos/'+key).set(p);libraryPhotos[key]=p;}}
+}
+function updateStatus(){const count=Object.values(sessions).reduce((n,s)=>n+(s.exerciseRows||[]).length,0);$('#lastSyncLine').textContent=Object.keys(sessions).length+' sessions · '+count+' exercises · '+(Object.keys(photos).length+Object.values(libraryPhotos).filter(validPhoto).length)+' saved photo records';}
+
 
 const $ = (sel, root) => (root||document).querySelector(sel);
 const $all = (sel, root) => Array.from((root||document).querySelectorAll(sel));
@@ -492,7 +534,7 @@ function toast(msg){
 }
 
 function exInfo(key){
-  return BUILTIN_LIBRARY[key] || customEx[key] || {name:key, group:'legs', muscle:''};
+  return (own(BUILTIN_LIBRARY,key)?BUILTIN_LIBRARY[key]:null) || (own(customEx,key)?customEx[key]:null) || {name:key, group:'legs', muscle:''};
 }
 
 function slugify(s){
@@ -586,6 +628,27 @@ function makeLocalDb(prefix){
   return {doc:docRef, collection:collectionRef};
 }
 
+async function openDeviceDb(){
+  const name='puregymTracker-v2', prefix='puregymTracker:';
+  const idb=await new Promise((resolve,reject)=>{const r=indexedDB.open(name,1);r.onupgradeneeded=()=>r.result.createObjectStore('docs');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);r.onblocked=()=>reject(new Error('Database blocked'));});
+  const listeners={};
+  const request=(r)=>new Promise((resolve,reject)=>{r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
+  const txDone=t=>new Promise((resolve,reject)=>{t.oncomplete=resolve;t.onerror=()=>reject(t.error);t.onabort=()=>reject(t.error||new Error('Transaction aborted'));});
+  async function all(){const t=idb.transaction('docs'),store=t.objectStore('docs');const [keys,values]=await Promise.all([request(store.getAllKeys()),request(store.getAll())]);return Object.fromEntries(keys.map((k,i)=>[k,values[i]]));}
+  const current=await all();
+  if(!own(current,'_migrated')){
+    const old={};
+    for(let i=0;i<localStorage.length;i++){const k=localStorage.key(i);if(k?.startsWith(prefix)){const path=k.slice(prefix.length);if(COLLECTIONS.includes(path.split('/')[0]))old[path]=JSON.parse(localStorage.getItem(k));}}
+    const t=idb.transaction('docs','readwrite'), done=txDone(t), store=t.objectStore('docs');
+    for(const [k,v] of Object.entries(old))if(!own(current,k))store.put(v,k);
+    if(!Object.keys(old).some(k=>k.startsWith('sessions/')) && !Object.keys(current).some(k=>k.startsWith('sessions/')) && !Object.keys(old).length){for(const [k,v] of Object.entries(DEFAULT_PROGRAM))store.put(v,'sessions/'+k);}
+    store.put(true,'_migrated');await done;
+  }
+  async function getCollection(path){const docs=Object.entries(await all()).filter(([k])=>k.startsWith(path+'/') && !k.slice(path.length+1).includes('/')).map(([k,v])=>({id:k.slice(path.length+1),exists:true,data:()=>v}));return {docs,size:docs.length,empty:!docs.length,docChanges:()=>[]};}
+  async function notify(path){if(!listeners[path]?.size)return;const snap=await getCollection(path);for(const cb of listeners[path])cb(snap);}
+  function doc(path){return {async get(){const t=idb.transaction('docs');const v=await request(t.objectStore('docs').get(path));return {id:path.split('/').pop(),exists:v!==undefined,data:()=>v};},async set(v){const t=idb.transaction('docs','readwrite'),done=txDone(t);t.objectStore('docs').put(v,path);await done;await notify(path.split('/')[0]);},async delete(){const t=idb.transaction('docs','readwrite'),done=txDone(t);t.objectStore('docs').delete(path);await done;await notify(path.split('/')[0]);}};}
+  return {doc,collection(path){return {get:()=>getCollection(path),onSnapshot(cb,err){(listeners[path]||=new Set()).add(cb);notify(path).catch(err||console.error);return ()=>listeners[path].delete(cb);}};},async replaceAll(payload){const t=idb.transaction('docs','readwrite'),done=txDone(t),store=t.objectStore('docs');store.clear();store.put(true,'_migrated');for(const c of COLLECTIONS)for(const [k,v] of Object.entries(payload[c]||{}))store.put(v,c+'/'+k);await done;for(const c of COLLECTIONS)await notify(c);},async dump(){return all();}};
+}
 async function init(){
   try{
     if (window.claude && typeof window.claude.use === 'function'){
@@ -600,14 +663,7 @@ async function init(){
     // feature (add/remove exercises, weight logs, photos) still works
     // when this file is hosted standalone (GitHub Pages, a local file, etc).
     try{
-      const localDb = makeLocalDb('puregymTracker');
-      const seeded = await localDb.doc('sessions/A').get();
-      if (!seeded.exists){
-        for (const [id, s] of Object.entries(DEFAULT_PROGRAM)){
-          await localDb.doc('sessions/'+id).set(s);
-        }
-      }
-      db = localDb;
+      try{db=await openDeviceDb();}catch(e){console.warn('IndexedDB unavailable; using legacy storage',e);const localDb=makeLocalDb('puregymTracker');const existing=await localDb.collection('sessions').get();if(existing.empty && !Object.keys(localStorage).some(k=>k.startsWith('puregymTracker:'))){for(const [id,s] of Object.entries(DEFAULT_PROGRAM))await localDb.doc('sessions/'+id).set(s);}db=localDb;}
     }catch(e){ console.error('localStorage fallback failed', e); db = null; }
   }
 
@@ -622,50 +678,42 @@ async function init(){
     return;
   }
 
-  db.collection('sessions').onSnapshot(snap=>{
-    const next = {};
-    snap.docs.forEach(d=>{ if(d.exists) next[d.id] = d.data(); });
-    sessions = next;
-    if (!activeSession || !sessions[activeSession]){
-      const ids = Object.keys(sessions).sort((a,b)=>(sessions[a].order||0)-(sessions[b].order||0));
-      activeSession = ids[0] || null;
-    }
-    renderTabs();
-    renderSession();
-  }, err=>{ console.error('sessions', err); toast('Sync error (sessions)'); });
-
-  db.collection('logs').onSnapshot(snap=>{
-    const next = {};
-    snap.docs.forEach(d=>{ if(d.exists) next[d.id] = d.data(); });
-    logs = next;
-    renderSession();
-  }, err=>console.error('logs', err));
-
-  db.collection('photos').onSnapshot(snap=>{
-    const next = {};
-    snap.docs.forEach(d=>{ if(d.exists) next[d.id] = d.data(); });
-    photos = next;
-    renderSession();
-  }, err=>console.error('photos', err));
-
-  db.collection('customExercises').onSnapshot(snap=>{
-    const next = {};
-    snap.docs.forEach(d=>{ if(d.exists) next[d.id] = d.data(); });
-    customEx = next;
-  }, err=>console.error('customExercises', err));
+  try{
+    await refreshState();
+    await indexLegacyPhotos();
+    ready=true;
+    for(const c of COLLECTIONS)db.collection(c).onSnapshot(snap=>{
+      const next=Object.fromEntries(snap.docs.filter(d=>d.exists).map(d=>[d.id,d.data()]));
+      assignCollection(c,next);
+      if(busy||c==='settings')return;
+      if(!activeSession || !own(sessions,activeSession))activeSession=Object.keys(sessions).sort((a,b)=>(sessions[a].order||0)-(sessions[b].order||0))[0]||null;
+      updateStatus();renderTabs();renderSession();if(!$('#addOverlay').hidden)renderLibList();
+    },err=>{console.error(err);toast('Sync error: '+c);});
+    updateStatus();renderTabs();renderSession();
+  }catch(e){console.error(e);readOnly=true;$('#dbBanner').textContent='Could not load saved data. Do not reset or restore until your backup is safe.';$('#dbBanner').hidden=false;$('#fabAdd').hidden=true;}
 }
+function assignCollection(c,next){if(c==='sessions')sessions=next;else if(c==='logs')logs=next;else if(c==='photos')photos=next;else if(c==='customExercises')customEx=next;else if(c==='libraryPhotos')libraryPhotos=next;else if(c==='settings')settings=next;}
+async function readAll(){
+  const out={};
+  if(db.dump){const docs=await db.dump();for(const c of COLLECTIONS)out[c]=Object.fromEntries(Object.entries(docs).filter(([k])=>k.startsWith(c+'/')).map(([k,v])=>[k.slice(c.length+1),v]));}
+  else for(const c of COLLECTIONS){const snap=await db.collection(c).get();out[c]=Object.fromEntries(snap.docs.filter(d=>d.exists).map(d=>[d.id,d.data()]));}
+  return out;
+}
+async function refreshState(){const data=await readAll();for(const c of COLLECTIONS)assignCollection(c,data[c]);activeSession=own(sessions,settings.app?.activeSession)?settings.app.activeSession:Object.keys(sessions).sort((a,b)=>(sessions[a].order||0)-(sessions[b].order||0))[0]||null;}
+function persistActive(){if(!ready||readOnly)return;settings.app={...(settings.app||{}),activeSession};track(db.doc('settings/app').set(settings.app)).catch(e=>console.warn(e));}
+
 
 /* ============ persistence helpers ============ */
 async function saveSession(id){
   if (readOnly) return;
-  try{ await db.doc('sessions/'+id).set(sessions[id]); }
-  catch(e){ console.error(e); toast('Could not save'); }
+  try{ await track(db.doc('sessions/'+id).set(sessions[id])); return true; }
+  catch(e){ console.error(e); toast('Could not save'); return false; }
 }
 async function saveLog(rowId){
   if (readOnly) return;
   const body = logs[rowId] || {entries:[]};
-  try{ await db.doc('logs/'+rowId).set(body); }
-  catch(e){ console.error(e); toast('Could not save log'); }
+  try{ await track(db.doc('logs/'+rowId).set(body)); return true; }
+  catch(e){ console.error(e); toast('Could not save log'); return false; }
 }
 async function savePhoto(rowId, dataUrl){
   if (readOnly) return;
@@ -690,8 +738,8 @@ function renderTabs(){
     const s = sessions[id];
     const btn = document.createElement('button');
     btn.className = 'tab' + (id===activeSession ? ' active' : '');
-    btn.innerHTML = id + ' <span class="n">' + (s.exerciseRows||[]).length + '</span>';
-    btn.onclick = ()=>{ activeSession = id; renderTabs(); renderSession(); };
+    btn.innerHTML = escapeHtml(id) + ' <span class="n">' + (s.exerciseRows||[]).length + '</span>';
+    btn.onclick = ()=>{ activeSession = id; persistActive(); renderTabs(); renderSession(); };
     bar.appendChild(btn);
   });
   if (!readOnly){
@@ -715,14 +763,15 @@ async function addSession(){
   const maxOrder = Math.max(0, ...ids.map(id=>sessions[id].order||0));
   sessions[letter] = {order:maxOrder+1, title:'Session '+letter, focus:'New session', exerciseRows:[]};
   await saveSession(letter);
-  activeSession = letter;
+  activeSession = letter; persistActive();
   renderTabs(); renderSession();
 }
 
 async function removeSession(id){
-  if (!confirm('Delete "' + sessions[id].title + '" and all its logged weights and photos? This cannot be undone.')) return;
+  if (!confirm('Delete "' + sessions[id].title + '" and its logged weights? Library photos are kept. This cannot be undone.')) return;
   const rows = sessions[id].exerciseRows || [];
-  for (const r of rows){ await deleteLog(r.id); await deletePhoto(r.id); }
+  await indexLegacyPhotos();
+  for (const r of rows){ await deleteLog(r.id); /* Keep photo records: the library may reference them. */ }
   delete sessions[id];
   try{ await db.doc('sessions/'+id).delete(); }catch(e){}
   const ids = Object.keys(sessions).sort((a,b)=>(sessions[a].order||0)-(sessions[b].order||0));
@@ -742,6 +791,7 @@ function renderSession(){
 
   const head = document.createElement('div');
   head.className = 'session-head';
+  const today=new Date().toDateString();const doneToday=(s.exerciseRows||[]).filter(r=>(logs[r.id]?.entries||[]).some(e=>new Date(e.ts).toDateString()===today)).length;
   const totalLogged = (s.exerciseRows||[]).filter(r => logs[r.id] && logs[r.id].entries && logs[r.id].entries.length).length;
   head.innerHTML =
     '<div class="session-head-row">' +
@@ -755,8 +805,8 @@ function renderSession(){
     '<textarea class="note-field" data-field="focus" style="margin-top:6px;" '+(readOnly?'disabled':'')+'>'+escapeHtml(s.focus||'')+'</textarea>' +
     '<div class="session-meta-row">' +
       '<span class="meta-pill"><b>'+(s.exerciseRows||[]).length+'</b> exercises</span>' +
-      '<span class="meta-pill"><b>'+totalLogged+'</b> with logged weight</span>' +
-    '</div>';
+      '<span class="meta-pill"><b>'+totalLogged+'</b> with logged weight</span><span class="meta-pill"><b>'+doneToday+'/'+(s.exerciseRows||[]).length+'</b> logged today</span>' +
+    '</div><div class="progress-track"><i style="width:'+Math.round(100*doneToday/Math.max(1,(s.exerciseRows||[]).length))+'%"></i></div>';
   area.appendChild(head);
 
   $('input[data-field=title]', head).addEventListener('change', e=>{ s.title = e.target.value; saveSession(activeSession); renderTabs(); });
@@ -765,8 +815,7 @@ function renderSession(){
     $('#restoreBtn', head).onclick = ()=>{
       if (!DEFAULT_PROGRAM[activeSession]){ toast('No default for this session'); return; }
       if (!confirm('Reset "'+s.title+'" back to its default exercises? Logged weights and photos are kept.')) return;
-      sessions[activeSession] = JSON.parse(JSON.stringify(DEFAULT_PROGRAM[activeSession]));
-      saveSession(activeSession); renderSession();
+      const id=activeSession; indexLegacyPhotos().then(()=>{sessions[id] = JSON.parse(JSON.stringify(DEFAULT_PROGRAM[id]));saveSession(id);renderSession();}).catch(()=>toast('Could not preserve photos'));
     };
     $('#removeSessBtn', head).onclick = ()=>removeSession(activeSession);
   }
@@ -819,7 +868,7 @@ function renderSession(){
   }
 }
 
-function escapeHtml(s){ return (s||'').replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function escapeHtml(s){ return String(s??'').replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 function escapeAttr(s){ return escapeHtml(s); }
 
 function renderCard(row, idx, total){
@@ -828,7 +877,7 @@ function renderCard(row, idx, total){
   card.className = 'card';
   card.dataset.rowId = row.id;
 
-  const photo = photos[row.id];
+  const photo = displayPhoto(row);
   const colors = GROUP_COLORS[info.group] || GROUP_COLORS.legs;
 
   const flagsHtml = [
@@ -864,11 +913,11 @@ function renderCard(row, idx, total){
   media.style.setProperty('--icon-bg', colors.bg);
   media.style.marginTop = '10px';
   if (photo && photo.dataUrl){
-    media.innerHTML = '<img src="'+photo.dataUrl+'" alt="">';
+    media.innerHTML = '<img src="'+escapeAttr(photo.dataUrl)+'" alt="Exercise photo">';
   } else if (info.img && BUILTIN_IMAGES[row.exerciseKey]){
     media.innerHTML = '<img src="'+BUILTIN_IMAGES[row.exerciseKey]+'" alt="">';
   } else {
-    const initial = (info.name||'?').trim()[0].toUpperCase();
+    const initial = escapeHtml((info.name||'?').trim()[0]?.toUpperCase()||'?');
     media.innerHTML = '<div class="ph-placeholder" style="color:'+colors.fg+'">'+initial+'</div>';
   }
   if (!readOnly){
@@ -880,14 +929,16 @@ function renderCard(row, idx, total){
   // weight stats, log input, chart
   const body = document.createElement('div');
   body.className = 'body';
-  body.innerHTML =
-    '<div class="weight-stats" data-el="weightStats"></div>' +
-    '<div class="log-row">' +
-      '<input type="number" inputmode="decimal" step="0.5" placeholder="Weight" data-el="weightInput" '+(readOnly?'disabled':'')+'>' +
-      '<span class="unit">kg</span>' +
-      '<button class="btn" data-act="logWeight" '+(readOnly?'disabled':'')+'>Log</button>' +
-    '</div>' +
-    '<div class="chart-wrap" data-el="chartWrap"></div>';
+  const entries=logs[row.id]?.entries||[], last=entries.at(-1), disabled=readOnly?'disabled':'';
+  const plan=escapeHtml(row.sets||'');
+  body.innerHTML = '<div class="session-meta-row"><span class="meta-pill">Target: <b>'+plan+'</b></span><span class="meta-pill">Rest: <b>'+escapeHtml(row.rest||'60s')+'</b></span></div>'+
+    '<textarea class="note-field" data-el="exerciseNote" placeholder="Exercise notes" '+disabled+'>'+escapeHtml(row.note||'')+'</textarea>'+
+    '<div class="weight-stats" data-el="weightStats"></div>'+
+    '<div class="log-grid"><label>Weight (kg)<input type="number" min="0" step="any" inputmode="decimal" data-el="weightInput" value="'+(last?.weight??'')+'" '+disabled+'></label>'+
+    '<label>Reps / set<input type="number" min="1" max="1000" inputmode="numeric" data-el="repsInput" value="'+(last?.reps??'')+'" '+disabled+'></label>'+
+    '<label>Sets<input type="number" min="1" max="100" inputmode="numeric" data-el="setsInput" value="'+(last?.sets??1)+'" '+disabled+'></label></div>'+
+    '<div class="log-tools"><button class="btn" data-act="logWeight" '+disabled+'>Log workout</button><button class="btn secondary" data-act="rest">Rest timer</button></div>'+
+    '<div class="chart-wrap" data-el="chartWrap"></div><details class="history"><summary>History · '+entries.length+' entries</summary><div data-el="historyList"></div></details>';
   card.appendChild(body);
 
   const weightStats = body.querySelector('[data-el=weightStats]');
@@ -901,23 +952,23 @@ function renderCard(row, idx, total){
     if (downBtn) downBtn.onclick = ()=>moveRow(row.id, 1);
     header.querySelector('[data-act=remove]').onclick = ()=>removeRow(row.id);
 
-    body.querySelector('[data-act=logWeight]').onclick = ()=>{
-      const inp = body.querySelector('[data-el=weightInput]');
-      const val = parseFloat(inp.value);
-      if (isNaN(val) || val<=0){ toast('Enter a weight first'); return; }
-      const entry = {ts: Date.now(), weight: val};
-      const cur = logs[row.id] || {entries:[]};
-      cur.entries = (cur.entries||[]).concat([entry]);
-      logs[row.id] = cur;
-      saveLog(row.id);
-      inp.value = '';
-      toast('Logged ' + val + ' kg');
-      renderWeightStats(weightStats, row.id);
-      // chartWrap is attached to the document by now (card was appended
-      // on a previous render), so measuring clientWidth here is safe
-      renderChart(chartWrap, row.id);
+    body.querySelector('[data-el=exerciseNote]').onchange=e=>{row.note=e.target.value;saveSession(activeSession);};
+    body.querySelector('[data-act=logWeight]').onclick = async ()=>{
+      if(busy||!ready)return;
+      const wi=body.querySelector('[data-el=weightInput]'),ri=body.querySelector('[data-el=repsInput]'),si=body.querySelector('[data-el=setsInput]');
+      const val=Number(wi.value),reps=ri.value===''?null:Number(ri.value),sets=Number(si.value);
+      if(wi.value===''||!Number.isFinite(val)||val<0||val>10000){toast('Enter a valid weight (0 for bodyweight)');return;}
+      if(reps!==null&&(!Number.isInteger(reps)||reps<1||reps>1000)){toast('Enter valid reps');return;}
+      if(!Number.isInteger(sets)||sets<1||sets>100){toast('Enter valid sets');return;}
+      const old=logs[row.id];logs[row.id]={...(old||{}),entries:[...(old?.entries||[]),{ts:Date.now(),weight:val,reps,sets}]};
+      if(await saveLog(row.id)){toast('Workout saved');renderSession();}else{if(old)logs[row.id]=old;else delete logs[row.id];}
     };
   }
+  body.querySelector('[data-act=rest]').onclick=()=>startTimer(Number((row.rest||'60s').match(/\d+/g)?.at(-1)||60));
+  const hist=body.querySelector('[data-el=historyList]');
+  entries.slice().reverse().forEach((e,i)=>{const line=document.createElement('div');line.className='history-row';const label=document.createElement('span');label.textContent=new Date(e.ts).toLocaleString()+' · '+e.weight+' kg'+(e.reps!=null?' · '+(e.sets||1)+' × '+e.reps:' · reps not recorded');line.append(label);if(!readOnly){const btn=document.createElement('button');btn.className='link-btn danger';btn.textContent='Delete';btn.onclick=async()=>{if(!confirm('Delete this log entry?'))return;const old=logs[row.id];logs[row.id]={...old,entries:old.entries.filter((_,idx)=>idx!==entries.length-1-i)};if(await saveLog(row.id))renderSession();else logs[row.id]=old;};line.append(btn);}hist.append(line);});
+  const volume=entries.filter(e=>e.reps!=null).reduce((n,e)=>n+e.weight*e.reps*(e.sets||1),0);
+  if(volume){const v=document.createElement('div');v.textContent='Recorded volume: '+round1(volume)+' kg';hist.prepend(v);}
 
   return card;
 }
@@ -972,24 +1023,14 @@ function moveRow(rowId, dir){
 
 async function removeRow(rowId){
   if (!confirm('Remove this exercise from the session? Its logged weight and photo stay saved and can be reused if you add it back.')) return;
+  await indexLegacyPhotos();
   const s = sessions[activeSession];
   s.exerciseRows = s.exerciseRows.filter(r=>r.id!==rowId);
   await saveSession(activeSession);
   renderSession();
 }
 
-function nextRowId(){
-  const s = sessions[activeSession];
-  const prefix = activeSession + '-';
-  let max = 0;
-  Object.values(sessions).forEach(sess=>{
-    (sess.exerciseRows||[]).forEach(r=>{
-      const m = /^([A-Za-z]+)-(\d+)$/.exec(r.id);
-      if (m && m[1]===activeSession) max = Math.max(max, parseInt(m[2],10));
-    });
-  });
-  return prefix + (max+1);
-}
+function nextRowId(){return activeSession+'-'+(globalThis.crypto?.randomUUID?.()||Date.now().toString(36)+'-'+Math.random().toString(36).slice(2));}
 
 async function addExerciseToSession(exerciseKey){
   const info = exInfo(exerciseKey);
@@ -1110,16 +1151,16 @@ function renderChart(wrap, rowId){
 
 /* ============ photo upload ============ */
 function openPhotoPicker(rowId, existingPhoto){
-  pendingPhotoRowId = rowId;
+  pendingPhotoRowId = rowId; pendingPhotoKey = rowKey(rowId);
   if (existingPhoto && existingPhoto.dataUrl){
     $('#photoFull').src = existingPhoto.dataUrl;
     openOverlay('#photoOverlay');
   } else {
-    triggerFilePick(rowId);
+    triggerFilePick(rowId, pendingPhotoKey);
   }
 }
 
-function triggerFilePick(rowId){
+function triggerFilePick(rowId, key = rowKey(rowId)){
   // no `capture` attribute here on purpose: setting capture="environment"
   // forces mobile browsers straight into the camera app and skips their
   // native "Camera / Photo Library / Choose File" chooser. Leaving accept
@@ -1130,31 +1171,32 @@ function triggerFilePick(rowId){
   input.accept = 'image/*';
   input.onchange = e=>{
     const file = e.target.files[0];
-    if (file) handlePhotoFile(rowId, file);
+    if (file) handlePhotoFile(rowId, file, key);
   };
   input.click();
 }
 
-function handlePhotoFile(rowId, file){
+function handlePhotoFile(rowId, file, key){
+  if(!key||!ready||busy)return;
   const reader = new FileReader();
   reader.onload = ev=>{
     const img = new Image();
-    img.onload = ()=>{
+    img.onload = async ()=>{
       const MAX = 640;
       let w = img.width, h = img.height;
-      if (w > MAX){ h = Math.round(h*MAX/w); w = MAX; }
+      if (Math.max(w,h)>MAX){const ratio=MAX/Math.max(w,h);w=Math.max(1,Math.round(w*ratio));h=Math.max(1,Math.round(h*ratio));}
       const canvas = document.createElement('canvas');
       canvas.width = w; canvas.height = h;
       const ctx = canvas.getContext('2d');
       ctx.drawImage(img, 0, 0, w, h);
       const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
-      photos[rowId] = {dataUrl, updatedAt: Date.now()};
-      savePhoto(rowId, dataUrl);
-      renderSession();
-      toast('Photo saved');
+      const record={dataUrl,updatedAt:Date.now()};
+      try{await track(db.doc('libraryPhotos/'+key).set(record));libraryPhotos[key]=record;renderSession();if(!$('#addOverlay').hidden)renderLibList();toast('Photo saved to exercise library');}catch(e){console.error(e);toast('Photo could not be saved');}
     };
+    img.onerror=()=>toast('Unsupported image. Try JPEG or PNG.');
     img.src = ev.target.result;
   };
+  reader.onerror=()=>toast('Could not read photo');
   reader.readAsDataURL(file);
 }
 
@@ -1183,12 +1225,14 @@ function renderLibList(){
     const colors = GROUP_COLORS[info.group] || GROUP_COLORS.legs;
     const item = document.createElement('div');
     item.className = 'lib-item';
-    const thumbHtml = (info.img && BUILTIN_IMAGES[key])
-      ? '<img class="thumb" src="'+BUILTIN_IMAGES[key]+'">'
-      : '<div class="thumb ph" style="background:'+colors.bg+'; color:'+colors.fg+'">'+info.name[0].toUpperCase()+'</div>';
+    const src=photoSource(key);
+    const thumbHtml = src
+      ? '<img class="thumb" src="'+escapeAttr(src)+'" alt="">'
+      : '<div class="thumb ph" style="background:'+colors.bg+'; color:'+colors.fg+'">'+escapeHtml(info.name[0].toUpperCase())+'</div>';
     item.innerHTML = thumbHtml +
       '<div class="info"><div class="n">'+escapeHtml(info.name)+'</div><div class="m">'+escapeHtml(info.muscle||'')+'</div></div>' +
-      '<div class="add-x">+</div>';
+      '<button class="mini-btn" title="Set library photo" aria-label="Set library photo">📷</button><div class="add-x">+</div>';
+    item.querySelector('button').onclick=e=>{e.stopPropagation();pendingPhotoRowId=null;pendingPhotoKey=key;const p=sharedPhoto(key);if(p){$('#photoFull').src=p.dataUrl;openOverlay('#photoOverlay');}else triggerFilePick(null,key);};
     item.onclick = ()=>addExerciseToSession(key);
     list.appendChild(item);
   });
@@ -1213,51 +1257,51 @@ function renderGroupChips(){
 }
 
 /* ============ export / import ============ */
+function setBusy(value){busy=value;for(const id of ['exportBtn','importBtn','backupFull','restoreFull','fabAdd'])$('#'+id).disabled=value;$('#sessionArea').inert=value;$('#tabbar').inert=value;}
+async function downloadPayload(payload, label='backup'){
+  const name='puregym-'+label+'-'+new Date().toISOString().replace(/[:.]/g,'-')+'.json', data=JSON.stringify(payload);
+  if(downloads){try{await downloads.save({filename:name,data});return;}catch(e){console.warn(e);}}
+  const blob=new Blob([data],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);
+}
+async function snapshotBackup(){await Promise.all([...pendingWrites]);const data=await readAll();data.settings.app={...(data.settings.app||{}),activeSession};return {format:'puregym-tracker',version:2,exportedAt:new Date().toISOString(),...data,builtinImages:BUILTIN_IMAGES};}
 async function exportBackup(){
-  const payload = {
-    exportedAt: new Date().toISOString(),
-    sessions, logs, photos, customExercises: customEx
-  };
-  const data = JSON.stringify(payload, null, 2);
-  if (downloads){
-    try{
-      await downloads.save({filename:'puregym-tracker-backup.json', data});
-      toast('Backup saved');
-      return;
-    }catch(e){ /* fall through to plain download */ }
-  }
-  const blob = new Blob([data], {type:'application/json'});
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url; a.download = 'puregym-tracker-backup.json';
-  document.body.appendChild(a); a.click(); a.remove();
-  URL.revokeObjectURL(url);
+  if(!ready||busy||readOnly){toast('Saved data is not ready');return;}
+  setBusy(true);try{const payload=await snapshotBackup();await downloadPayload(payload);toast('Full backup exported');}catch(e){console.error(e);alert('Backup failed. Your saved data has not been changed.');}finally{setBusy(false);}
 }
-
-function importBackup(file){
-  const reader = new FileReader();
-  reader.onload = async ev=>{
-    let payload;
-    try{ payload = JSON.parse(ev.target.result); }
-    catch(e){ toast('Invalid backup file'); return; }
-    if (!payload.sessions){ toast('Invalid backup file'); return; }
-    if (!confirm('Import this backup? It will overwrite your current sessions, logs and photos.')) return;
-    if (readOnly){ toast('Import needs live saving, not available in this view'); return; }
-    for (const [id, s] of Object.entries(payload.sessions||{})){ sessions[id]=s; await saveSession(id); }
-    for (const [rowId, l] of Object.entries(payload.logs||{})){ logs[rowId]=l; await saveLog(rowId); }
-    for (const [rowId, p] of Object.entries(payload.photos||{})){ photos[rowId]=p; await savePhoto(rowId, p.dataUrl); }
-    for (const [key, c] of Object.entries(payload.customExercises||{})){
-      customEx[key] = c;
-      try{ await db.doc('customExercises/'+key).set(c); }catch(e){}
-    }
-    toast('Backup imported');
-    renderTabs(); renderSession();
-  };
-  reader.readAsText(file);
+function validateBackup(p){
+  const obj=v=>v&&typeof v==='object'&&!Array.isArray(v);
+  const keyOK=k=>typeof k==='string'&&k.length>0&&k.length<300&&!/[\/]/.test(k)&&!['__proto__','prototype','constructor'].includes(k);
+  if(!obj(p)||!obj(p.sessions)||(p.format&&p.format!=='puregym-tracker')||(p.version&&p.version>2))throw Error('Unsupported backup format');
+  const data={};for(const c of COLLECTIONS){const group=p[c]??{};if(!obj(group))throw Error('Invalid '+c);data[c]={};for(const [k,v] of Object.entries(group)){if(!keyOK(k)||!obj(v))throw Error('Invalid '+c+' record');data[c][k]=v;}}
+  const used=new Set();for(const s of Object.values(data.sessions)){if(typeof s.title!=='string'||!Array.isArray(s.exerciseRows))throw Error('Invalid session');for(const r of s.exerciseRows){if(!obj(r)||!keyOK(r.id)||!keyOK(r.exerciseKey)||used.has(r.id))throw Error('Invalid or duplicate exercise ID');used.add(r.id);}}
+  for(const l of Object.values(data.logs)){if(!Array.isArray(l.entries)||l.entries.some(e=>!obj(e)||!Number.isFinite(e.weight)||!Number.isFinite(e.ts)||(e.reps!=null&&(!Number.isInteger(e.reps)||e.reps<1))||(e.sets!=null&&(!Number.isInteger(e.sets)||e.sets<1))))throw Error('Invalid workout log');}
+  for(const v of Object.values(data.photos))if(!validPhoto(v))throw Error('Invalid photo');
+  for(const v of Object.values(data.libraryPhotos))if(!validPhoto(v)&&!v.removed&&!(keyOK(v.rowId)&&validPhoto(data.photos[v.rowId])))throw Error('Missing library photo');
+  for(const v of Object.values(data.customExercises))if(typeof v.name!=='string'||!v.name.trim()||typeof v.group!=='string')throw Error('Invalid custom exercise');
+  // Older exports have no library index; rebuild it from original rows after restore.
+  return data;
 }
-
+async function importBackup(file){
+  if(!ready||busy||readOnly){toast('Saved data is not ready');return;}
+  setBusy(true);
+  try{
+    const p=JSON.parse(await file.text()),data=validateBackup(p);
+    const count=Object.values(data.sessions).reduce((n,s)=>n+s.exerciseRows.length,0);
+    const exact=typeof db.replaceAll==='function';
+    if(!confirm('Backup contains '+Object.keys(data.sessions).length+' sessions, '+count+' exercises, '+Object.keys(data.logs).length+' log records and '+(Object.keys(data.photos).length+Object.values(data.libraryPhotos).filter(validPhoto).length)+' saved photo records.\n\n'+(exact?'Restore will replace current data.':'This storage supports merge restore: matching records are overwritten; other records stay.')+' A safety backup will be downloaded first. Continue?'))return;
+    const before=await snapshotBackup();await downloadPayload(before,'before-restore');
+    if(exact)await db.replaceAll(data);
+    else{for(const c of COLLECTIONS)for(const [k,v] of Object.entries(data[c]))await db.doc(c+'/'+k).set(v);}
+    await refreshState();await indexLegacyPhotos();updateStatus();renderTabs();renderSession();toast('Backup restored');
+  }catch(e){console.error(e);alert('Restore did not complete: '+e.message+'. Keep your original backup and any before-restore backup.');try{await refreshState();renderTabs();renderSession();}catch(_){} }
+  finally{setBusy(false);}
+}
+let timerEnd=0,timerHandle;
+function startTimer(seconds){timerEnd=Date.now()+seconds*1000;$('#timerPanel').hidden=false;clearInterval(timerHandle);tickTimer();timerHandle=setInterval(tickTimer,250);}
+function tickTimer(){const n=Math.max(0,Math.ceil((timerEnd-Date.now())/1000));$('#timerText').textContent=String(Math.floor(n/60)).padStart(2,'0')+':'+String(n%60).padStart(2,'0');if(!n){clearInterval(timerHandle);toast('Rest complete');try{navigator.vibrate?.([150,80,150]);}catch(e){}}}
 /* ============ add-exercise sheet opener (shared by FAB + inline button) ============ */
 function openAddSheet(){
+  if(!ready||busy||!activeSession)return;
   libGroupFilter = null;
   $('#libSearch').value = '';
   renderGroupChips();
@@ -1284,27 +1328,29 @@ document.addEventListener('DOMContentLoaded', ()=>{
     if (!name){ toast('Enter a name'); return; }
     const group = $('#customGroup').value;
     const sets = $('#customSets').value.trim() || '3x10-15';
-    const key = slugify(name);
+    let key = slugify(name);
+    if(own(BUILTIN_LIBRARY,key)||own(customEx,key))key+='_'+Date.now().toString(36);
     const info = {name, group, muscle: group[0].toUpperCase()+group.slice(1), sets, rest:'60s', rir:'2'};
     customEx[key] = info;
     if (!readOnly){
-      try{ await db.doc('customExercises/'+key).set(info); }catch(e){}
+      try{ await track(db.doc('customExercises/'+key).set(info)); }catch(e){delete customEx[key];toast('Could not save exercise');return;}
     }
     closeOverlay('#customOverlay');
     await addExerciseToSession(key);
   };
 
   $('#photoClose').onclick = ()=>closeOverlay('#photoOverlay');
-  $('#photoRetake').onclick = ()=>{ closeOverlay('#photoOverlay'); triggerFilePick(pendingPhotoRowId); };
+  $('#photoRetake').onclick = ()=>{ closeOverlay('#photoOverlay'); triggerFilePick(pendingPhotoRowId,pendingPhotoKey); };
   $('#photoRemove').onclick = async ()=>{
-    if (!confirm('Remove this photo?')) return;
-    delete photos[pendingPhotoRowId];
-    await deletePhoto(pendingPhotoRowId);
-    closeOverlay('#photoOverlay');
-    renderSession();
+    if (!confirm('Remove the custom photo from all uses of this exercise? Original built-in photo may still appear.')) return;
+    try{const p={removed:true,updatedAt:Date.now()};await track(db.doc('libraryPhotos/'+pendingPhotoKey).set(p));libraryPhotos[pendingPhotoKey]=p;closeOverlay('#photoOverlay');renderSession();if(!$('#addOverlay').hidden)renderLibList();}catch(e){toast('Could not remove photo');}
   };
 
   $('#exportBtn').onclick = exportBackup;
+  $('#backupFull').onclick=exportBackup;
+  $('#restoreFull').onclick=()=>$('#importFile').click();
+  $('#timerPlus').onclick=()=>startTimer(Math.max(0,Math.ceil((timerEnd-Date.now())/1000))+15);
+  $('#timerStop').onclick=()=>{clearInterval(timerHandle);$('#timerPanel').hidden=true;};
   $('#importBtn').onclick = ()=>$('#importFile').click();
   $('#importFile').addEventListener('change', e=>{
     const f = e.target.files[0];
@@ -1316,6 +1362,7 @@ document.addEventListener('DOMContentLoaded', ()=>{
     ov.addEventListener('click', e=>{ if (e.target===ov) ov.hidden = true; });
   });
 
-  window.addEventListener('resize', ()=>{ if (activeSession) renderSession(); });
+  window.addEventListener('resize', ()=>{ for(const card of $all('.card')){try{renderChart($('[data-el=chartWrap]',card),card.dataset.rowId);}catch(e){}} });
 });
 </script>
+</body></html>
