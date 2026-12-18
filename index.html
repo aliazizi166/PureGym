@@ -1282,18 +1282,16 @@ function validateBackup(p){
   return data;
 }
 async function importBackup(file){
-  if(!ready||busy||readOnly){toast('Saved data is not ready');return;}
+  if(!ready||busy||readOnly)return;
   setBusy(true);
   try{
     const p=JSON.parse(await file.text()),data=validateBackup(p);
-    const count=Object.values(data.sessions).reduce((n,s)=>n+s.exerciseRows.length,0);
     const exact=typeof db.replaceAll==='function';
-    if(!confirm('Backup contains '+Object.keys(data.sessions).length+' sessions, '+count+' exercises, '+Object.keys(data.logs).length+' log records and '+(Object.keys(data.photos).length+Object.values(data.libraryPhotos).filter(validPhoto).length)+' saved photo records.\n\n'+(exact?'Restore will replace current data.':'This storage supports merge restore: matching records are overwritten; other records stay.')+' A safety backup will be downloaded first. Continue?'))return;
     const before=await snapshotBackup();await downloadPayload(before,'before-restore');
     if(exact)await db.replaceAll(data);
     else{for(const c of COLLECTIONS)for(const [k,v] of Object.entries(data[c]))await db.doc(c+'/'+k).set(v);}
-    await refreshState();await indexLegacyPhotos();updateStatus();renderTabs();renderSession();toast('Backup restored');
-  }catch(e){console.error(e);alert('Restore did not complete: '+e.message+'. Keep your original backup and any before-restore backup.');try{await refreshState();renderTabs();renderSession();}catch(_){} }
+    await refreshState();await indexLegacyPhotos();updateStatus();renderTabs();renderSession();
+  }catch(e){console.error(e);try{await refreshState();renderTabs();renderSession();}catch(_){} }
   finally{setBusy(false);}
 }
 let timerEnd=0,timerHandle;
