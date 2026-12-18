@@ -298,6 +298,7 @@
       </div>
     </div>
     <div class="backup-actions"><button class="btn secondary small" id="backupFull">↓ Full backup</button><button class="btn secondary small" id="restoreFull">↑ Restore backup</button></div>
+    <button hidden class="link-btn" id="previousBackup">Download pre-restore backup</button>
     <div class="tabbar" id="tabbar"></div>
   </header>
 
@@ -647,7 +648,7 @@ async function openDeviceDb(){
   async function getCollection(path){const docs=Object.entries(await all()).filter(([k])=>k.startsWith(path+'/') && !k.slice(path.length+1).includes('/')).map(([k,v])=>({id:k.slice(path.length+1),exists:true,data:()=>v}));return {docs,size:docs.length,empty:!docs.length,docChanges:()=>[]};}
   async function notify(path){if(!listeners[path]?.size)return;const snap=await getCollection(path);for(const cb of listeners[path])cb(snap);}
   function doc(path){return {async get(){const t=idb.transaction('docs');const v=await request(t.objectStore('docs').get(path));return {id:path.split('/').pop(),exists:v!==undefined,data:()=>v};},async set(v){const t=idb.transaction('docs','readwrite'),done=txDone(t);t.objectStore('docs').put(v,path);await done;await notify(path.split('/')[0]);},async delete(){const t=idb.transaction('docs','readwrite'),done=txDone(t);t.objectStore('docs').delete(path);await done;await notify(path.split('/')[0]);}};}
-  return {doc,collection(path){return {get:()=>getCollection(path),onSnapshot(cb,err){(listeners[path]||=new Set()).add(cb);notify(path).catch(err||console.error);return ()=>listeners[path].delete(cb);}};},async replaceAll(payload){const t=idb.transaction('docs','readwrite'),done=txDone(t),store=t.objectStore('docs');store.clear();store.put(true,'_migrated');for(const c of COLLECTIONS)for(const [k,v] of Object.entries(payload[c]||{}))store.put(v,c+'/'+k);await done;for(const c of COLLECTIONS)await notify(c);},async dump(){return all();}};
+  return {doc,collection(path){return {get:()=>getCollection(path),onSnapshot(cb,err){(listeners[path]||=new Set()).add(cb);notify(path).catch(err||console.error);return ()=>listeners[path].delete(cb);}};},async replaceAll(payload,previous){const t=idb.transaction('docs','readwrite'),done=txDone(t),store=t.objectStore('docs');store.clear();store.put(true,'_migrated');store.put(previous,RECOVERY_PATH);for(const c of COLLECTIONS)for(const [k,v] of Object.entries(payload[c]||{}))store.put(v,c+'/'+k);await done;for(const c of COLLECTIONS)await notify(c);},async dump(){return all();}};
 }
 async function init(){
   try{
@@ -682,6 +683,7 @@ async function init(){
     await refreshState();
     await indexLegacyPhotos();
     ready=true;
+    checkPreviousBackup();
     for(const c of COLLECTIONS)db.collection(c).onSnapshot(snap=>{
       const next=Object.fromEntries(snap.docs.filter(d=>d.exists).map(d=>[d.id,d.data()]));
       assignCollection(c,next);
@@ -1257,7 +1259,7 @@ function renderGroupChips(){
 }
 
 /* ============ export / import ============ */
-function setBusy(value){busy=value;for(const id of ['exportBtn','importBtn','backupFull','restoreFull','fabAdd'])$('#'+id).disabled=value;$('#sessionArea').inert=value;$('#tabbar').inert=value;}
+function setBusy(value){busy=value;for(const id of ['exportBtn','importBtn','backupFull','restoreFull','previousBackup','fabAdd'])$('#'+id).disabled=value;$('#sessionArea').inert=value;$('#tabbar').inert=value;}
 async function downloadPayload(payload, label='backup'){
   const name='puregym-'+label+'-'+new Date().toISOString().replace(/[:.]/g,'-')+'.json', data=JSON.stringify(payload);
   if(downloads){try{await downloads.save({filename:name,data});return;}catch(e){console.warn(e);}}
@@ -1281,17 +1283,47 @@ function validateBackup(p){
   // Older exports have no library index; rebuild it from original rows after restore.
   return data;
 }
+// Keep one recovery copy outside the exported collections.
+const RECOVERY_PATH='recovery/previous';
+async function checkPreviousBackup(){
+  try{
+    if((await db.doc(RECOVERY_PATH).get()).exists) $('#previousBackup').hidden=false;
+  }catch(e){console.warn(e);}
+}
+async function exportPreviousBackup(){
+  if(!ready||busy||readOnly)return;
+  setBusy(true);
+  try{
+    const saved=await db.doc(RECOVERY_PATH).get();
+    if(!saved.exists)throw Error('No recovery copy');
+    await downloadPayload({...saved.data(),builtinImages:BUILTIN_IMAGES},'before-restore');
+  }catch(e){console.error(e);toast('Could not export previous backup');}
+  finally{setBusy(false);}
+}
 async function importBackup(file){
   if(!ready||busy||readOnly)return;
   setBusy(true);
   try{
     const p=JSON.parse(await file.text()),data=validateBackup(p);
     const exact=typeof db.replaceAll==='function';
-    const before=await snapshotBackup();await downloadPayload(before,'before-restore');
-    if(exact)await db.replaceAll(data);
-    else{for(const c of COLLECTIONS)for(const [k,v] of Object.entries(data[c]))await db.doc(c+'/'+k).set(v);}
+    const before=await snapshotBackup();
+    delete before.builtinImages;
+    if(exact){
+      // Commit the recovery copy and replacement together.
+      await db.replaceAll(data,before);
+    }else{
+      await db.doc(RECOVERY_PATH).set(before);
+      $('#previousBackup').hidden=false;
+      for(const c of COLLECTIONS)for(const [k,v] of Object.entries(data[c]))await db.doc(c+'/'+k).set(v);
+    }
+    $('#previousBackup').hidden=false;
     await refreshState();await indexLegacyPhotos();updateStatus();renderTabs();renderSession();
-  }catch(e){console.error(e);try{await refreshState();renderTabs();renderSession();}catch(_){} }
+    toast('Backup restored');
+  }catch(e){
+    console.error(e);
+    try{await refreshState();renderTabs();renderSession();}catch(_){}
+    toast('Restore failed. Check the file and available storage.');
+  }
   finally{setBusy(false);}
 }
 let timerEnd=0,timerHandle;
@@ -1345,6 +1377,7 @@ document.addEventListener('DOMContentLoaded', ()=>{
   };
 
   $('#exportBtn').onclick = exportBackup;
+  $('#previousBackup').onclick=exportPreviousBackup;
   $('#backupFull').onclick=exportBackup;
   $('#restoreFull').onclick=()=>$('#importFile').click();
   $('#timerPlus').onclick=()=>startTimer(Math.max(0,Math.ceil((timerEnd-Date.now())/1000))+15);
